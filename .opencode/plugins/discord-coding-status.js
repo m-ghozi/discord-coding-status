@@ -136,8 +136,9 @@ function report(client, session) {
 
 function log(client, level, message, extra) {
   try {
-    if (!client?.app?.log) return
-    void client.app.log({ body: { service: "discord-coding-status", level, message, extra: extra || {} } })
+    if (typeof client?.app?.log === "function") {
+      void client.app.log({ body: { service: "discord-coding-status", level, message, extra: extra || {} } })
+    }
   } catch {
     // Logging must never break the plugin.
   }
@@ -158,104 +159,179 @@ function log(client, level, message, extra) {
 }
 
 function sessionIdFromEvent(event) {
-  const props = event.properties || {}
-  const info = props.info || {}
+  const props = event.properties || event.data || {}
+  const info = props.info || props.session || {}
   return props.sessionID || props.sessionId || info.id || info.sessionID || undefined
 }
 
-export const DiscordCodingStatus = async ({ client, directory }) => {
-  const sessionModels = new Map()
+export default {
+  id: "discord-coding-status",
+  async setup(ctx) {
+    const client = ctx
+    const directory = ctx.location?.directory || process.cwd()
+    const sessionModels = new Map()
 
-  function rememberModel(sessionID, model) {
-    if (!sessionID || !model) return
-    if (model.providerID || model.modelID) {
-      sessionModels.set(sessionID, model.providerID && model.modelID ? `${model.providerID}/${model.modelID}` : (model.modelID || model.providerID))
-    } else {
-      sessionModels.set(sessionID, String(model))
-    }
-  }
-
-  async function currentModel(sessionID) {
-    const known = sessionModels.get(sessionID)
-    if (known) {
-      return known
-    }
-    try {
-      const result = await client.config.get({})
-      const configModel = result?.data?.model || undefined
-      if (configModel) {
-        return String(configModel)
+    function rememberModel(sessionID, model) {
+      if (!sessionID || !model) return
+      if (model.providerID || model.modelID) {
+        sessionModels.set(sessionID, model.providerID && model.modelID ? `${model.providerID}/${model.modelID}` : (model.modelID || model.providerID))
+      } else if (model.id) {
+        sessionModels.set(sessionID, model.providerID ? `${model.providerID}/${model.id}` : String(model.id))
+      } else {
+        sessionModels.set(sessionID, String(model))
       }
-    } catch (error) {
-      log(client, "warn", `config.get failed: ${error?.message || String(error)}`)
     }
-    return undefined
-  }
 
-  async function reportWithModel(client, session) {
-    report(client, session)
-    const model = await currentModel(session.sessionId)
-    if (model && model !== session.model) {
-      report(client, { ...session, model })
+    function modelLabel(model) {
+      if (!model) return undefined
+      if (typeof model === "string") return model
+      if (model.providerID && (model.modelID || model.id)) return `${model.providerID}/${model.modelID || model.id}`
+      return model.modelID || model.id || String(model)
     }
-  }
 
-  await log(client, "info", "Discord Coding Status plugin initialized")
-
-  return {
-    event: async ({ event }) => {
+    async function currentModel(sessionID) {
+      const known = sessionModels.get(sessionID)
+      if (known) {
+        return known
+      }
       try {
-        if (!event) return
-        log(client, "debug", `event received: ${event.type}`)
-        if (event.type === "session.created") {
-          await reportWithModel(client, {
-            sessionId: sessionIdFromEvent(event),
-            cwd: directory,
-            status: "running",
-          })
-        } else if (event.type === "session.idle") {
-          await reportWithModel(client, {
-            sessionId: event.properties?.sessionID,
-            cwd: directory,
-            status: "waiting_input",
-          })
-        } else if (event.type === "session.error") {
-          await reportWithModel(client, {
-            sessionId: event.properties?.sessionID,
-            cwd: directory,
-            status: "error",
-          })
+        if (typeof client.session?.get === "function" && sessionID) {
+          const result = await client.session.get({ sessionID })
+          const info = result?.data || result
+          const model = info?.model
+          if (model) return modelLabel(model)
+        }
+      } catch {
+        // Fall through to config lookup.
+      }
+      try {
+        if (typeof client.config?.get === "function") {
+          const result = await client.config.get({})
+          const configModel = result?.data?.model ?? result?.model
+          if (configModel) return modelLabel(configModel)
         }
       } catch (error) {
-        log(client, "error", `event handler failed: ${error?.message || String(error)}`)
+        log(client, "warn", `config.get failed: ${error?.message || String(error)}`)
       }
-    },
-    "tool.execute.before": async ({ tool, sessionID }) => {
+      return undefined
+    }
+
+    async function reportWithModel(session) {
+      report(client, session)
+      const model = await currentModel(session.sessionId)
+      if (model && model !== session.model) {
+        report(client, { ...session, model })
+      }
+    }
+
+    log(client, "info", "Discord Coding Status plugin initialized")
+
+    const controller = new AbortController()
+    const consumeEvents = async () => {
+      for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+        if (controller.signal.aborted) break
+        try {
+          if (!event?.type) continue
+          log(client, "debug", `event received: ${event.type}`)
+          if (event.type === "session.created") {
+            await reportWithModel({
+              sessionId: sessionIdFromEvent(event),
+              cwd: directory,
+              status: "running",
+            })
+          } else if (
+            event.type === "session.idle" ||
+            event.type === "session.execution.succeeded" ||
+            event.type === "session.execution.interrupted"
+          ) {
+            await reportWithModel({
+              sessionId: sessionIdFromEvent(event),
+              cwd: directory,
+              status: "waiting_input",
+            })
+          } else if (event.type === "session.execution.failed" || event.type === "session.error") {
+            await reportWithModel({
+              sessionId: sessionIdFromEvent(event),
+              cwd: directory,
+              status: "error",
+            })
+          }
+        } catch (error) {
+          log(client, "error", `event handler failed: ${error?.message || String(error)}`)
+        }
+      }
+    }
+    const consuming = consumeEvents().catch((error) => {
+      if (!controller.signal.aborted) {
+        log(client, "error", `event subscription failed: ${error?.message || String(error)}`)
+      }
+    })
+
+    if (typeof ctx.tool?.hook === "function") {
       try {
-        log(client, "debug", `tool.execute.before: ${tool}`)
-        await reportWithModel(client, {
-          sessionId: sessionID,
-          cwd: directory,
-          status: "running",
-          activity: `Running ${tool}`,
+        await ctx.tool.hook("execute.before", async (event) => {
+          try {
+            const tool = event?.tool || event?.name || "tool"
+            const sessionID = event?.sessionID || event?.sessionId
+            log(client, "debug", `tool.execute.before: ${tool}`)
+            await reportWithModel({
+              sessionId: sessionID,
+              cwd: directory,
+              status: "running",
+              activity: `Running ${tool}`,
+            })
+          } catch (error) {
+            log(client, "error", `tool hook failed: ${error?.message || String(error)}`)
+          }
         })
       } catch (error) {
-        log(client, "error", `tool hook failed: ${error?.message || String(error)}`)
+        log(client, "warn", `failed to register tool hook: ${error?.message || String(error)}`)
       }
-    },
-    "chat.message": async ({ sessionID, model }) => {
+    }
+
+    if (typeof ctx.session?.hook === "function") {
       try {
-        if (!model) return
-        rememberModel(sessionID, model)
-        log(client, "debug", "captured session model", { sessionID, model: model.providerID ? `${model.providerID}/${model.modelID}` : model.modelID })
-        await reportWithModel(client, {
-          sessionId: sessionID,
-          cwd: directory,
-          status: "running",
+        await ctx.session.hook("prompt", async (event) => {
+          try {
+            const sessionID = event?.sessionID || event?.sessionId
+            await reportWithModel({
+              sessionId: sessionID,
+              cwd: directory,
+              status: "running",
+            })
+          } catch (error) {
+            log(client, "error", `prompt hook failed: ${error?.message || String(error)}`)
+          }
         })
       } catch (error) {
-        log(client, "error", `chat.message hook failed: ${error?.message || String(error)}`)
+        log(client, "warn", `failed to register prompt hook: ${error?.message || String(error)}`)
       }
-    },
-  }
+
+      try {
+        await ctx.session.hook("model.request", async (event) => {
+          try {
+            const sessionID = event?.sessionID || event?.sessionId
+            const model = event?.model
+            if (!sessionID || !model) return
+            rememberModel(sessionID, model)
+            log(client, "debug", "captured session model", { sessionID, model: modelLabel(model) })
+            await reportWithModel({
+              sessionId: sessionID,
+              cwd: directory,
+              status: "running",
+            })
+          } catch (error) {
+            log(client, "error", `model.request hook failed: ${error?.message || String(error)}`)
+          }
+        })
+      } catch (error) {
+        log(client, "warn", `failed to register model.request hook: ${error?.message || String(error)}`)
+      }
+    }
+
+    return () => {
+      controller.abort()
+      void consuming
+    }
+  },
 }
