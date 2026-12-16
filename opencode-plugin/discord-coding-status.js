@@ -171,22 +171,17 @@ export default {
     const directory = ctx.location?.directory || process.cwd()
     const sessionModels = new Map()
 
-    function rememberModel(sessionID, model) {
-      if (!sessionID || !model) return
-      if (model.providerID || model.modelID) {
-        sessionModels.set(sessionID, model.providerID && model.modelID ? `${model.providerID}/${model.modelID}` : (model.modelID || model.providerID))
-      } else if (model.id) {
-        sessionModels.set(sessionID, model.providerID ? `${model.providerID}/${model.id}` : String(model.id))
-      } else {
-        sessionModels.set(sessionID, String(model))
-      }
-    }
-
     function modelLabel(model) {
       if (!model) return undefined
       if (typeof model === "string") return model
       if (model.providerID && (model.modelID || model.id)) return `${model.providerID}/${model.modelID || model.id}`
       return model.modelID || model.id || String(model)
+    }
+
+    function rememberModel(sessionID, model) {
+      if (!sessionID || !model) return
+      const label = modelLabel(model)
+      if (label) sessionModels.set(sessionID, label)
     }
 
     async function currentModel(sessionID) {
