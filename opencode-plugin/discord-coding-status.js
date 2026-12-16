@@ -212,11 +212,8 @@ export default {
     }
 
     async function reportWithModel(session) {
-      report(client, session)
-      const model = await currentModel(session.sessionId)
-      if (model && model !== session.model) {
-        report(client, { ...session, model })
-      }
+      const model = session.model || await currentModel(session.sessionId)
+      report(client, model ? { ...session, model } : session)
     }
 
     log(client, "info", "Discord Coding Status plugin initialized")
