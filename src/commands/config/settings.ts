@@ -73,7 +73,6 @@ export function readJsonConfigFile(
 export function loadEnvironmentFiles(
   configFile: string,
   legacyConfigFile: string,
-  currentDirectory: string,
   onError: ConfigErrorHandler = () => {}
 ): void {
   const applyEntries = (entries: Record<string, string>): void => {
@@ -85,16 +84,15 @@ export function loadEnvironmentFiles(
   };
 
   applyEntries(readJsonConfigFile(configFile, onError));
-  for (const filePath of [legacyConfigFile, path.join(currentDirectory, '.env')]) {
-    if (!fs.existsSync(filePath)) {
-      continue;
-    }
 
-    try {
-      applyEntries(parseDotEnv(fs.readFileSync(filePath, 'utf8')));
-    } catch (error) {
-      onError(`Failed to read env file ${filePath}`, error);
-    }
+  if (!fs.existsSync(legacyConfigFile)) {
+    return;
+  }
+
+  try {
+    applyEntries(parseDotEnv(fs.readFileSync(legacyConfigFile, 'utf8')));
+  } catch (error) {
+    onError(`Failed to read env file ${legacyConfigFile}`, error);
   }
 }
 

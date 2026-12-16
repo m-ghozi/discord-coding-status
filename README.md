@@ -282,7 +282,7 @@ Example:
 | `cursorImageKey` | - | Use an uploaded asset key from the Cursor Discord application. |
 | `preferCodexCli` | `false` | Prefer CLI process detection when Codex App and CLI are both active. |
 
-See [`.env.example`](./.env.example) for advanced environment overrides used during local development.
+See [`.env.example`](./.env.example) for advanced environment overrides used during local development. Export these variables in your shell or put them in `~/discord-coding-status/config.json`; `.env` files in the current working directory are intentionally ignored.
 
 ### Discord application IDs and images
 

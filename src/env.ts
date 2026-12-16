@@ -62,7 +62,7 @@ export const CODEX_HOOK_EVENTS = [
   'Stop'
 ] as const;
 
-loadEnvironmentFiles(CONFIG_FILE, LEGACY_CONFIG_FILE, process.cwd(), logError);
+loadEnvironmentFiles(CONFIG_FILE, LEGACY_CONFIG_FILE, logError);
 
 export const DISCORD_APPLICATIONS = resolveDiscordApplications(toolProviders, envValue);
 export const CODEX_CLIENT_ID = DISCORD_APPLICATIONS.get('codex')?.clientId || '';

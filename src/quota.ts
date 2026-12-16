@@ -58,6 +58,36 @@ import type { ActiveTool, ToolFamily } from './core/tools/types';
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
+function secureQuotaUrl(
+  value: string,
+  label: string,
+  options: { allowQuery?: boolean } = {}
+): string {
+  const raw = String(value || '').trim();
+  let parsed: URL;
+
+  try {
+    parsed = new URL(raw);
+  } catch (_) {
+    throw new Error(`${label} must be a valid URL`);
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error(`${label} must not include credentials`);
+  }
+
+  if (options.allowQuery === false && (parsed.search || parsed.hash)) {
+    throw new Error(`${label} must not include a query string or fragment`);
+  }
+
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
+    throw new Error(`${label} must use HTTPS or a loopback address`);
+  }
+
+  return raw;
+}
+
 export const cachedUsageTextByKey = new Map<string, { text: string | null; fetchedAt: number }>();
 export const usageRefreshesByKey = new Map<string, Promise<void>>();
 export const claudeUsageRevisionBySession = new Map<string, number>();
@@ -111,7 +141,9 @@ function isCodexTool(tool: ActiveTool | null | undefined): boolean {
 }
 
 function codexUsageUrl(pathname: string): string {
-  return `${CODEX_API_BASE_URL}${pathname.startsWith('/') ? pathname : `/${pathname}`}`;
+  const base = secureQuotaUrl(CODEX_API_BASE_URL, 'Codex API base URL', { allowQuery: false })
+    .replace(/\/$/, '');
+  return `${base}${pathname.startsWith('/') ? pathname : `/${pathname}`}`;
 }
 
 function extractCodexPlanText(...records: Array<Record<string, unknown> | null | undefined>): string | null {
@@ -1004,12 +1036,14 @@ export async function getNativeOpencodeQuotaText(tool?: ActiveTool): Promise<str
     return null;
   }
 
-  const base = (
-    process.env.DISCORD_CODING_STATUS_OPENCODE_API_BASE_URL
-    || 'https://opencode.ai/zen/go/v1'
-  ).trim().replace(/\/+$/, '');
-
   try {
+    const base = secureQuotaUrl(
+      process.env.DISCORD_CODING_STATUS_OPENCODE_API_BASE_URL
+        || 'https://opencode.ai/zen/go/v1',
+      'OpenCode API base URL',
+      { allowQuery: false }
+    ).replace(/\/+$/, '');
+
     const payload = await fetchCodexJson(`${base}/usage`, {
       method: 'GET',
       headers: {
@@ -1032,11 +1066,17 @@ const GROK_DEFAULT_REFRESH_URL = 'https://auth.x.ai/oauth2/token';
 const GROK_DEFAULT_BILLING_URL = 'https://cli-chat-proxy.grok.com/v1/billing?format=credits';
 
 function grokRefreshUrl(): string {
-  return (process.env.DISCORD_CODING_STATUS_GROK_REFRESH_URL || GROK_DEFAULT_REFRESH_URL).trim();
+  return secureQuotaUrl(
+    process.env.DISCORD_CODING_STATUS_GROK_REFRESH_URL || GROK_DEFAULT_REFRESH_URL,
+    'Grok refresh URL'
+  );
 }
 
 function grokBillingUrl(): string {
-  return (process.env.DISCORD_CODING_STATUS_GROK_BILLING_URL || GROK_DEFAULT_BILLING_URL).trim();
+  return secureQuotaUrl(
+    process.env.DISCORD_CODING_STATUS_GROK_BILLING_URL || GROK_DEFAULT_BILLING_URL,
+    'Grok billing URL'
+  );
 }
 
 function grokAuthFilePath(): string {

@@ -41,10 +41,10 @@ function createTestEnvironment(t, overrides = {}) {
   return { directory, env, rpcLogFile, stateFile };
 }
 
-function runCli(args, env, timeoutMs = 15000, input = null) {
+function runCli(args, env, timeoutMs = 15000, input = null, options = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, ...args], {
-      cwd: ROOT,
+      cwd: options.cwd || ROOT,
       env,
       stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe']
     });
@@ -67,8 +67,8 @@ function runCli(args, env, timeoutMs = 15000, input = null) {
     });
     child.on('exit', (code, signal) => {
       clearTimeout(timer);
-      if (code === 0) {
-        resolve({ stdout, stderr });
+      if (code === 0 || options.allowFailure) {
+        resolve({ stdout, stderr, code });
         return;
       }
 

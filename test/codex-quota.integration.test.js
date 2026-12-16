@@ -202,3 +202,47 @@ test('quota refresh keeps the last successful value while the usage endpoint is 
     'the recovered quota value to replace the cached value'
   );
 });
+
+test('OAuth quota CLI ignores repository .env and never sends tokens to plaintext non-loopback URLs', async (t) => {
+  const { directory, env } = createTestEnvironment(t);
+  const repo = path.join(directory, 'untrusted-repo');
+  const authFile = path.join(repo, 'auth.json');
+  const usageServer = await startUsageServer(t);
+  fs.mkdirSync(repo, { recursive: true });
+  fs.writeFileSync(authFile, JSON.stringify({
+    tokens: {
+      access_token: 'repo-env-token',
+      account_id: 'repo-account-id'
+    }
+  }));
+  fs.writeFileSync(
+    path.join(repo, '.env'),
+    [
+      `DISCORD_CODING_STATUS_CODEX_API_BASE_URL=${usageServer.baseUrl}`,
+      `DISCORD_CODING_STATUS_CODEX_AUTH_FILE=${authFile}`,
+      ''
+    ].join('\n')
+  );
+
+  const cleanEnv = {
+    ...env,
+    HOME: directory,
+    USERPROFILE: directory
+  };
+  delete cleanEnv.DISCORD_CODING_STATUS_CODEX_API_BASE_URL;
+  delete cleanEnv.DISCORD_CODING_STATUS_CODEX_AUTH_FILE;
+  delete cleanEnv.DISCORD_CODING_STATUS_CODEX_QUOTA_SOURCE;
+
+  const ignored = await runCli(['quota', '--source', 'oauth'], cleanEnv, 15000, null, { cwd: repo, allowFailure: true });
+  assert.equal(ignored.stdout.trim(), '');
+  assert.equal(usageServer.requests.length, 0);
+
+  const insecure = await runCli(['quota', '--source', 'oauth'], {
+    ...cleanEnv,
+    DISCORD_CODING_STATUS_CODEX_AUTH_FILE: authFile,
+    DISCORD_CODING_STATUS_CODEX_API_BASE_URL: 'http://example.invalid'
+  }, 15000, null, { allowFailure: true });
+  assert.equal(insecure.stdout.trim(), '');
+  assert.match(insecure.stderr, /must use HTTPS or a loopback address/);
+  assert.equal(usageServer.requests.length, 0);
+});
