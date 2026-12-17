@@ -21,4 +21,6 @@ export interface HookSessionState {
 export interface HookStateFile {
   version: 1;
   sessions: Record<string, HookSessionState>;
+  /** Start times kept briefly after a session expires so its timer resumes. */
+  session_starts?: Record<string, number>;
 }

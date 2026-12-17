@@ -59,9 +59,20 @@ export function readStateFile(): HookStateFile {
       return { version: 1, sessions: {} };
     }
 
+    const sessionStarts: Record<string, number> = {};
+    if (parsed.session_starts && typeof parsed.session_starts === 'object') {
+      for (const [id, value] of Object.entries(parsed.session_starts as Record<string, unknown>)) {
+        const timestamp = coerceStateTimestamp(value);
+        if (timestamp) {
+          sessionStarts[id] = timestamp;
+        }
+      }
+    }
+
     return {
       version: 1,
-      sessions: parsed.sessions as Record<string, HookSessionState>
+      sessions: parsed.sessions as Record<string, HookSessionState>,
+      ...(Object.keys(sessionStarts).length ? { session_starts: sessionStarts } : {})
     };
   } catch (error) {
     logError('Failed to read state file', error);
@@ -760,10 +771,41 @@ export function findReusableSessionId(state: HookStateFile, session: HookSession
   return matches.length === 1 ? matches[0][0] : null;
 }
 
+const MAX_TRACKED_SESSION_STARTS = 512;
+
 export function upsertHookState(session: HookSessionState): void {
   withStateLock(() => {
     const now = Date.now();
-    const state = cleanupStateSessions(readStateFile(), now);
+    const rawState = readStateFile();
+    const trackedStarts: Record<string, number> = {};
+    const rememberStart = (id: string, value: number | undefined): void => {
+      if (!id || !value) {
+        return;
+      }
+
+      // Re-inserting keeps the map ordered from oldest to most recently used.
+      delete trackedStarts[id];
+      trackedStarts[id] = value;
+    };
+
+    for (const [id, value] of Object.entries(rawState.session_starts || {})) {
+      rememberStart(id, coerceStateTimestamp(value));
+    }
+    for (const [id, existing] of Object.entries(rawState.sessions)) {
+      if (!existing || typeof existing !== 'object') {
+        continue;
+      }
+
+      const existingStart = coerceStateTimestamp(
+        existing.started_at,
+        coerceStateTimestamp(existing.updated_at)
+      );
+      if (existingStart) {
+        rememberStart(id, existingStart);
+      }
+    }
+
+    const state = cleanupStateSessions(rawState, now);
     const reusableSessionId = findReusableSessionId(state, session);
 
     if (isTerminalStatus(session.status)) {
@@ -771,15 +813,23 @@ export function upsertHookState(session: HookSessionState): void {
       if (reusableSessionId) {
         delete state.sessions[reusableSessionId];
       }
+      delete trackedStarts[session.session_id];
+      if (reusableSessionId) {
+        delete trackedStarts[reusableSessionId];
+      }
     } else {
       const reusableSession = reusableSessionId ? state.sessions[reusableSessionId] : null;
-      const startedAt = coerceStateTimestamp(
-        session.started_at,
-        coerceStateTimestamp(reusableSession?.started_at, coerceStateTimestamp(reusableSession?.updated_at, now))
+      const trackedStart = (reusableSessionId ? trackedStarts[reusableSessionId] : undefined)
+        ?? trackedStarts[session.session_id];
+      const fallbackStart = coerceStateTimestamp(
+        reusableSession?.started_at,
+        trackedStart ?? coerceStateTimestamp(reusableSession?.updated_at, now)
       ) || now;
+      const startedAt = coerceStateTimestamp(session.started_at, fallbackStart) || now;
 
       if (reusableSessionId && reusableSessionId !== session.session_id) {
         delete state.sessions[reusableSessionId];
+        delete trackedStarts[reusableSessionId];
       }
 
       state.sessions[session.session_id] = {
@@ -789,22 +839,43 @@ export function upsertHookState(session: HookSessionState): void {
         effort: session.effort || reusableSession?.effort,
         started_at: startedAt
       };
+      rememberStart(session.session_id, startedAt);
     }
 
-    writeStateFile(state);
+    const trackedIds = Object.keys(trackedStarts);
+    const overflow = trackedIds.length - MAX_TRACKED_SESSION_STARTS;
+    for (let index = 0; index < overflow; index += 1) {
+      delete trackedStarts[trackedIds[index]];
+    }
+
+    writeStateFile({
+      version: 1,
+      sessions: state.sessions,
+      ...(trackedIds.length ? { session_starts: trackedStarts } : {})
+    });
   });
 }
 
 export function clearHookState(sessionId?: string): void {
   withStateLock(() => {
     const state = readStateFile();
+    const trackedStarts = { ...(state.session_starts || {}) };
     if (sessionId) {
       delete state.sessions[sessionId];
+      delete trackedStarts[sessionId];
     } else {
       state.sessions = {};
+      for (const id of Object.keys(trackedStarts)) {
+        delete trackedStarts[id];
+      }
     }
 
-    writeStateFile(cleanupStateSessions(state, Date.now()));
+    const cleaned = cleanupStateSessions(state, Date.now());
+    writeStateFile({
+      version: 1,
+      sessions: cleaned.sessions,
+      ...(Object.keys(trackedStarts).length ? { session_starts: trackedStarts } : {})
+    });
   });
 }
 

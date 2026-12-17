@@ -320,6 +320,49 @@ test('only the most recently updated session is submitted; older tools are clear
   assert.equal(daemon.output().stderr, '');
 });
 
+test('session start time survives state expiry so the presence timer does not reset', async (t) => {
+  const { env, stateFile } = createTestEnvironment(t, {
+    DISCORD_CODING_STATUS_STATE_MAX_AGE_MS: '150'
+  });
+
+  const base = [
+    'hook',
+    '--tool', 'codex',
+    '--surface', 'cli',
+    '--status', 'running',
+    '--session-id', 'timer-session',
+    '--cwd', process.cwd()
+  ];
+  await runCli([...base, '--activity', 'Before idle'], env);
+  const before = JSON.parse(fs.readFileSync(stateFile, 'utf8')).sessions['timer-session'];
+  assert.ok(before.started_at);
+
+  await new Promise((resolve) => setTimeout(resolve, 250));
+
+  // A separate hook write prunes the expired session from the state file.
+  await runCli([
+    'hook',
+    '--tool', 'codex',
+    '--surface', 'cli',
+    '--status', 'running',
+    '--session-id', 'other-session',
+    '--cwd', path.join(process.cwd(), 'scripts'),
+    '--activity', 'Other session'
+  ], env);
+  const pruned = JSON.parse(fs.readFileSync(stateFile, 'utf8')).sessions;
+  assert.equal(pruned['timer-session'], undefined);
+
+  await runCli([...base, '--activity', 'After idle'], env);
+  const after = JSON.parse(fs.readFileSync(stateFile, 'utf8')).sessions['timer-session'];
+  assert.equal(after.started_at, before.started_at);
+  assert.ok(after.updated_at > before.updated_at);
+
+  await runCli(['clear', '--session-id', 'timer-session'], env);
+  await runCli([...base, '--activity', 'Fresh session'], env);
+  const fresh = JSON.parse(fs.readFileSync(stateFile, 'utf8')).sessions['timer-session'];
+  assert.ok(fresh.started_at > before.started_at);
+});
+
 test('context display rejects free-form text instead of exposing it to Discord', async (t) => {
   const { env, rpcLogFile } = createTestEnvironment(t, {
     DISCORD_CODING_STATUS_SHOW_MODEL: 'false',
