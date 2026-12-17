@@ -134,6 +134,9 @@ export const PROCESS_DETECTION_ENABLED = envValue(
   'DISCORD_CODING_STATUS_PROCESS_DETECTION',
   'on'
 ).trim().toLowerCase() !== 'off';
+export const KEEP_OPEN_PROCESSES = parseBoolean(
+  envValue('DISCORD_CODING_STATUS_KEEP_OPEN_PROCESSES', 'true')
+);
 export const DEBUG_ENABLED = envValue('DISCORD_CODING_STATUS_DEBUG').trim().toLowerCase() === '1';
 export const RECONNECT_INTERVAL_MS = 15_000;
 export const CONNECT_TIMEOUT_MS = 10_000;

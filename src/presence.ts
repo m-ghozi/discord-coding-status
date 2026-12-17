@@ -20,6 +20,7 @@ import {
   CODEX_QUOTA_SOURCE,
   RECONNECT_INTERVAL_MS,
   CONNECT_TIMEOUT_MS,
+  STATE_MAX_AGE_MS,
   execFileSyncString,
   logError
 } from './env';
@@ -44,6 +45,7 @@ import {
   log,
   readStateFile
 } from './state-store';
+import { isTerminalStatus } from './presence-text';
 import {
   claudeUsageRevisionBySession,
   getUsageText,
@@ -395,6 +397,82 @@ export function detectStateTools(): ActiveTool[] {
 
 export function detectStateTool(): ActiveTool | null {
   return detectStateTools()[0] || null;
+}
+
+/**
+ * Builds tools from hook sessions whose display TTL has expired. These are only
+ * attached to a process detected for the same family, so closing the process
+ * still clears presence while an open idle process keeps the last known state
+ * and timer.
+ */
+export function detectDormantStateTools(now = Date.now()): ActiveTool[] {
+  const state = readStateFile();
+  const latestBySession = new Map<string, HookSessionState>();
+  const consider = (session: HookSessionState | null): void => {
+    if (!session || typeof session !== 'object' || isTerminalStatus(session.status)) {
+      return;
+    }
+
+    const existing = latestBySession.get(session.session_id);
+    if (!existing || (session.updated_at || 0) > (existing.updated_at || 0)) {
+      latestBySession.set(session.session_id, session);
+    }
+  };
+
+  for (const session of Object.values(state.sessions)) {
+    if (session && session.updated_at && now - session.updated_at <= STATE_MAX_AGE_MS) {
+      continue;
+    }
+    consider(session);
+  }
+  for (const session of Object.values(state.dormant_sessions || {})) {
+    consider(session);
+  }
+
+  const latestByFamily = new Map<string, ActiveTool>();
+  for (const session of latestBySession.values()) {
+    const tool = toolFromSession(session);
+    const family = familyKeyForTool(tool);
+    const existing = latestByFamily.get(family);
+    if (!existing || (tool.updatedAt || 0) > (existing.updatedAt || 0)) {
+      latestByFamily.set(family, { ...tool, source: 'process', updatedAt: now });
+    }
+  }
+
+  return [...latestByFamily.values()];
+}
+
+export function attachDormantStateToProcessTools(
+  processTools: ActiveTool[],
+  dormantTools: ActiveTool[]
+): ActiveTool[] {
+  if (!processTools.length || !dormantTools.length) {
+    return processTools;
+  }
+
+  const dormantByFamily = new Map<string, ActiveTool>();
+  for (const tool of dormantTools) {
+    const family = familyKeyForTool(tool);
+    const existing = dormantByFamily.get(family);
+    if (!existing || (tool.updatedAt || 0) > (existing.updatedAt || 0)) {
+      dormantByFamily.set(family, tool);
+    }
+  }
+
+  return processTools.map((processTool) => {
+    const dormant = dormantByFamily.get(familyKeyForTool(processTool));
+    if (!dormant) {
+      return processTool;
+    }
+
+    return {
+      ...dormant,
+      source: 'process',
+      providerId: processTool.providerId || dormant.providerId,
+      processInfo: processTool.processInfo,
+      updatedAt: processTool.updatedAt
+    };
+  });
 }
 
 export function mergeActiveTools(primary: ActiveTool[], fallback: ActiveTool[]): ActiveTool[] {

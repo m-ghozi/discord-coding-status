@@ -3,7 +3,11 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { mergeActiveTools, selectNewestTool } = require('../dist/presence');
+const {
+  attachDormantStateToProcessTools,
+  mergeActiveTools,
+  selectNewestTool
+} = require('../dist/presence');
 const { detectActiveTools } = require('../dist/core/detection/active-tools');
 const { toolProviders } = require('../dist/providers/registry');
 
@@ -78,4 +82,31 @@ test('merging keeps one tool per family with the hook report ahead of the proces
   assert.deepEqual(merged.map((tool) => tool.family), ['claude', 'opencode']);
   assert.equal(merged[0].source, 'hook', 'the hook report represents the claude family');
   assert.equal(selectNewestTool(merged).family, 'claude');
+});
+
+test('an open process revives expired hook metadata and keeps the session timer', () => {
+  const startedAt = NOW - 60 * 60_000;
+  const dormantCodex = {
+    ...hookTool('codex', 20 * 60_000),
+    key: 'state:codex-session',
+    source: 'process',
+    providerId: 'codexCli',
+    startedAt,
+    activity: 'Ready when the keyboard is'
+  };
+  const processCodex = {
+    ...processTool('codex'),
+    providerId: 'codexCli',
+    processInfo: { pid: 4242, line: 'codex', raw: 'codex' }
+  };
+
+  const [revived] = attachDormantStateToProcessTools([processCodex], [dormantCodex]);
+  assert.equal(revived.key, 'state:codex-session');
+  assert.equal(revived.startedAt, startedAt);
+  assert.equal(revived.activity, 'Ready when the keyboard is');
+  assert.equal(revived.source, 'process');
+  assert.equal(revived.processInfo.pid, 4242);
+
+  const [unrelated] = attachDormantStateToProcessTools([processTool('pi')], [dormantCodex]);
+  assert.equal(unrelated.key, 'piCli');
 });

@@ -16,6 +16,7 @@ import {
   DETAIL_LEVEL,
   DISCORD_APPLICATIONS,
   FALLBACK_CLIENT_ID,
+  KEEP_OPEN_PROCESSES,
   POLL_INTERVAL_MS,
   PREFER_CODEX_CLI,
   PROCESS_ACTIVE_CPU_MS,
@@ -28,7 +29,9 @@ import {
   logError
 } from './env';
 import {
+  attachDormantStateToProcessTools,
   cancelReconnect,
+  detectDormantStateTools,
   detectStateTools,
   enrichToolsForPresence,
   labelForClientId,
@@ -107,13 +110,15 @@ async function runLoopOnce(): Promise<void> {
         const processTools = PROCESS_DETECTION_ENABLED
           ? detectActiveTools(await getProcessList(), toolProviders, {
             preferredSurfaceByFamily: PREFER_CODEX_CLI ? { codex: 'cli' } : {},
-            idleGraceMs: PROCESS_IDLE_GRACE_MS,
+            idleGraceMs: KEEP_OPEN_PROCESSES ? Number.POSITIVE_INFINITY : PROCESS_IDLE_GRACE_MS,
             activeCpuMs: PROCESS_ACTIVE_CPU_MS
           })
           : [];
-        debugLog(`Loop found ${stateTools.length} state tool(s) and ${processTools.length} process tool(s).`);
+        const dormantTools = PROCESS_DETECTION_ENABLED ? detectDormantStateTools() : [];
+        const processToolsWithDormant = attachDormantStateToProcessTools(processTools, dormantTools);
+        debugLog(`Loop found ${stateTools.length} state tool(s), ${processTools.length} process tool(s), and ${dormantTools.length} dormant tool(s).`);
         const activeTools = await enrichToolsForPresence(
-          mergeActiveTools(stateTools, processTools)
+          mergeActiveTools(stateTools, processToolsWithDormant)
         );
         await updateActivities(activeTools);
       } catch (error) {

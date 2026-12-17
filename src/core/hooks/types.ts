@@ -23,4 +23,6 @@ export interface HookStateFile {
   sessions: Record<string, HookSessionState>;
   /** Start times kept briefly after a session expires so its timer resumes. */
   session_starts?: Record<string, number>;
+  /** Last known state of expired sessions, reused only while their process is open. */
+  dormant_sessions?: Record<string, HookSessionState>;
 }

@@ -349,13 +349,17 @@ test('session start time survives state expiry so the presence timer does not re
     '--cwd', path.join(process.cwd(), 'scripts'),
     '--activity', 'Other session'
   ], env);
-  const pruned = JSON.parse(fs.readFileSync(stateFile, 'utf8')).sessions;
-  assert.equal(pruned['timer-session'], undefined);
+  const prunedState = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  assert.equal(prunedState.sessions['timer-session'], undefined);
+  assert.equal(prunedState.dormant_sessions['timer-session'].started_at, before.started_at);
+  assert.equal(prunedState.dormant_sessions['timer-session'].activity, 'Before idle');
 
   await runCli([...base, '--activity', 'After idle'], env);
-  const after = JSON.parse(fs.readFileSync(stateFile, 'utf8')).sessions['timer-session'];
+  const resumedState = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const after = resumedState.sessions['timer-session'];
   assert.equal(after.started_at, before.started_at);
   assert.ok(after.updated_at > before.updated_at);
+  assert.equal(resumedState.dormant_sessions?.['timer-session'], undefined);
 
   await runCli(['clear', '--session-id', 'timer-session'], env);
   await runCli([...base, '--activity', 'Fresh session'], env);

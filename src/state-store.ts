@@ -69,10 +69,21 @@ export function readStateFile(): HookStateFile {
       }
     }
 
+    const dormantSessions: Record<string, HookSessionState> = {};
+    if (parsed.dormant_sessions && typeof parsed.dormant_sessions === 'object') {
+      for (const [id, value] of Object.entries(parsed.dormant_sessions as Record<string, unknown>)) {
+        const session = coerceHookSessionState(value);
+        if (session && !isTerminalStatus(session.status)) {
+          dormantSessions[id] = session;
+        }
+      }
+    }
+
     return {
       version: 1,
       sessions: parsed.sessions as Record<string, HookSessionState>,
-      ...(Object.keys(sessionStarts).length ? { session_starts: sessionStarts } : {})
+      ...(Object.keys(sessionStarts).length ? { session_starts: sessionStarts } : {}),
+      ...(Object.keys(dormantSessions).length ? { dormant_sessions: dormantSessions } : {})
     };
   } catch (error) {
     logError('Failed to read state file', error);
@@ -772,11 +783,21 @@ export function findReusableSessionId(state: HookStateFile, session: HookSession
 }
 
 const MAX_TRACKED_SESSION_STARTS = 512;
+const MAX_DORMANT_SESSIONS = 256;
+
+function pruneDormantSessions(sessions: Record<string, HookSessionState>): void {
+  const entries = Object.entries(sessions)
+    .sort((left, right) => (right[1].updated_at || 0) - (left[1].updated_at || 0));
+  for (let index = MAX_DORMANT_SESSIONS; index < entries.length; index += 1) {
+    delete sessions[entries[index][0]];
+  }
+}
 
 export function upsertHookState(session: HookSessionState): void {
   withStateLock(() => {
     const now = Date.now();
     const rawState = readStateFile();
+    const dormantSessions: Record<string, HookSessionState> = { ...(rawState.dormant_sessions || {}) };
     const trackedStarts: Record<string, number> = {};
     const rememberStart = (id: string, value: number | undefined): void => {
       if (!id || !value) {
@@ -803,6 +824,13 @@ export function upsertHookState(session: HookSessionState): void {
       if (existingStart) {
         rememberStart(id, existingStart);
       }
+
+      if (
+        !isTerminalStatus(existing.status)
+        && (!existing.updated_at || now - existing.updated_at > STATE_MAX_AGE_MS)
+      ) {
+        dormantSessions[id] = existing;
+      }
     }
 
     const state = cleanupStateSessions(rawState, now);
@@ -816,6 +844,10 @@ export function upsertHookState(session: HookSessionState): void {
       delete trackedStarts[session.session_id];
       if (reusableSessionId) {
         delete trackedStarts[reusableSessionId];
+      }
+      delete dormantSessions[session.session_id];
+      if (reusableSessionId) {
+        delete dormantSessions[reusableSessionId];
       }
     } else {
       const reusableSession = reusableSessionId ? state.sessions[reusableSessionId] : null;
@@ -839,6 +871,10 @@ export function upsertHookState(session: HookSessionState): void {
         effort: session.effort || reusableSession?.effort,
         started_at: startedAt
       };
+      delete dormantSessions[session.session_id];
+      if (reusableSessionId) {
+        delete dormantSessions[reusableSessionId];
+      }
       rememberStart(session.session_id, startedAt);
     }
 
@@ -847,11 +883,13 @@ export function upsertHookState(session: HookSessionState): void {
     for (let index = 0; index < overflow; index += 1) {
       delete trackedStarts[trackedIds[index]];
     }
+    pruneDormantSessions(dormantSessions);
 
     writeStateFile({
       version: 1,
       sessions: state.sessions,
-      ...(trackedIds.length ? { session_starts: trackedStarts } : {})
+      ...(trackedIds.length ? { session_starts: trackedStarts } : {}),
+      ...(Object.keys(dormantSessions).length ? { dormant_sessions: dormantSessions } : {})
     });
   });
 }
@@ -860,13 +898,18 @@ export function clearHookState(sessionId?: string): void {
   withStateLock(() => {
     const state = readStateFile();
     const trackedStarts = { ...(state.session_starts || {}) };
+    const dormantSessions = { ...(state.dormant_sessions || {}) };
     if (sessionId) {
       delete state.sessions[sessionId];
       delete trackedStarts[sessionId];
+      delete dormantSessions[sessionId];
     } else {
       state.sessions = {};
       for (const id of Object.keys(trackedStarts)) {
         delete trackedStarts[id];
+      }
+      for (const id of Object.keys(dormantSessions)) {
+        delete dormantSessions[id];
       }
     }
 
@@ -874,7 +917,8 @@ export function clearHookState(sessionId?: string): void {
     writeStateFile({
       version: 1,
       sessions: cleaned.sessions,
-      ...(Object.keys(trackedStarts).length ? { session_starts: trackedStarts } : {})
+      ...(Object.keys(trackedStarts).length ? { session_starts: trackedStarts } : {}),
+      ...(Object.keys(dormantSessions).length ? { dormant_sessions: dormantSessions } : {})
     });
   });
 }

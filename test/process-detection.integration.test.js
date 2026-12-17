@@ -86,6 +86,22 @@ test('processes that stopped consuming CPU stop being reported as active session
   assert.deepEqual(detectActiveTools([idlePi], toolProviders, options), []);
 });
 
+test('open processes remain active indefinitely when keep-open grace is infinite', async () => {
+  const openPi = {
+    pid: 91005,
+    line: '/opt/homebrew/bin/pi',
+    raw: '/opt/homebrew/bin/pi pi',
+    executablePath: '/opt/homebrew/bin/pi',
+    commandLine: 'pi',
+    cpuMs: 1200
+  };
+  const options = { idleGraceMs: Number.POSITIVE_INFINITY, activeCpuMs: 50 };
+
+  assert.deepEqual(detectActiveTools([openPi], toolProviders, options).map((tool) => tool.key), ['piCli']);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(detectActiveTools([openPi], toolProviders, options).map((tool) => tool.key), ['piCli']);
+});
+
 test('processes that keep consuming CPU remain active across polls', () => {
   const busyPi = {
     pid: 91002,
