@@ -44,6 +44,7 @@ import {
 import {
   registerUsageRefreshKick
 } from './quota';
+import { enrichCodexProcessTools } from './codex-metadata';
 import {
   debugLog,
   log
@@ -116,9 +117,10 @@ async function runLoopOnce(): Promise<void> {
           : [];
         const dormantTools = PROCESS_DETECTION_ENABLED ? detectDormantStateTools() : [];
         const processToolsWithDormant = attachDormantStateToProcessTools(processTools, dormantTools);
+        const processToolsWithMetadata = await enrichCodexProcessTools(processToolsWithDormant);
         debugLog(`Loop found ${stateTools.length} state tool(s), ${processTools.length} process tool(s), and ${dormantTools.length} dormant tool(s).`);
         const activeTools = await enrichToolsForPresence(
-          mergeActiveTools(stateTools, processToolsWithDormant)
+          mergeActiveTools(stateTools, processToolsWithMetadata)
         );
         await updateActivities(activeTools);
       } catch (error) {

@@ -29,7 +29,7 @@ import {
   type ClaudeQuotaRequestOptions
 } from './claude-quota';
 import { getArgString } from './commands/args';
-import { resolveHomePath } from './commands/config/settings';
+import { readCodexThreadMetadata, readCodexTurnMetadata } from './codex-metadata';
 import type { ActivityStyle } from './commands/config/types';
 import type { HookSessionState, HookStateFile } from './core/hooks/types';
 
@@ -219,76 +219,7 @@ export function findStringDeep(value: unknown, keys: string[], depth = 0): strin
   return null;
 }
 
-export function readCodexTurnMetadata(transcriptPath: string | null): { model: string | null; effort: string | null } {
-  const unavailable = { model: null, effort: null };
-  if (!transcriptPath) {
-    return unavailable;
-  }
-
-  let fd: number | null = null;
-
-  try {
-    const resolvedPath = path.resolve(resolveHomePath(transcriptPath));
-    const stat = fs.statSync(resolvedPath);
-    const maxBytes = 2 * 1024 * 1024;
-    const length = Math.min(stat.size, maxBytes);
-    const start = Math.max(0, stat.size - length);
-    const buffer = Buffer.alloc(length);
-    fd = fs.openSync(resolvedPath, 'r');
-    fs.readSync(fd, buffer, 0, length, start);
-
-    let text = buffer.toString('utf8');
-    if (start > 0) {
-      const firstNewline = text.indexOf('\n');
-      text = firstNewline === -1 ? '' : text.slice(firstNewline + 1);
-    }
-
-    const lines = text.split('\n');
-    for (let index = lines.length - 1; index >= 0; index -= 1) {
-      const line = lines[index].trim();
-      if (!line) {
-        continue;
-      }
-
-      try {
-        const record = asRecord(JSON.parse(line));
-        if (!record || record.type !== 'turn_context') {
-          continue;
-        }
-
-        const payload = asRecord(record.payload);
-        if (!payload) {
-          continue;
-        }
-
-        return {
-          model: extractString(payload.model),
-          effort: extractString(
-            payload.effort
-              ?? payload.reasoning_effort
-              ?? payload.reasoningEffort
-              ?? payload.model_reasoning_effort
-              ?? payload.modelReasoningEffort
-          )
-        };
-      } catch (_) {
-        // Ignore incomplete or non-JSON transcript lines while scanning backwards.
-      }
-    }
-  } catch (error) {
-    debugLog(`Codex transcript metadata unavailable: ${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch (_) {
-        // Best effort cleanup for a local transcript read.
-      }
-    }
-  }
-
-  return unavailable;
-}
+export { readCodexTurnMetadata } from './codex-metadata';
 
 export function safeCommandSummary(command: string | null): string | null {
   if (!command) {
@@ -647,6 +578,9 @@ export function codexHookSessionFromArgs(args: Record<string, string | boolean>)
     || getArgString(args, 'session_id')
     || findStringDeep(input, ['session_id', 'sessionId', 'conversation_id', 'conversationId', 'thread_id', 'threadId'])
     || `codex:cli:${cwd}:${findCodexAncestorPid()}`;
+  const fallbackMetadata = !turnMetadata.model || !turnMetadata.effort
+    ? readCodexThreadMetadata(cwd)
+    : { model: null, effort: null };
 
   return {
     tool: 'codex',
@@ -662,11 +596,13 @@ export function codexHookSessionFromArgs(args: Record<string, string | boolean>)
     model: getArgString(args, 'model')
       || findStringDeep(input, ['model', 'modelName', 'model_name'])
       || turnMetadata.model
+      || fallbackMetadata.model
       || undefined,
     effort: getArgString(args, 'effort')
       || getArgString(args, 'reasoning-effort')
       || findStringDeep(input, ['effort', 'reasoning_effort', 'reasoningEffort', 'model_reasoning_effort', 'modelReasoningEffort'])
       || turnMetadata.effort
+      || fallbackMetadata.effort
       || undefined,
     context: getArgString(args, 'context') || findStringDeep(input, ['context', 'context_used', 'contextUsed']) || undefined
   };

@@ -1,5 +1,6 @@
 'use strict';
 
+import * as fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ProcessInfo } from '../../core/tools/types';
@@ -151,6 +152,14 @@ function parseCpuSeconds(text: string): number | null {
 export async function getCwdForProcess(processInfo: ProcessInfo | undefined): Promise<string | null> {
   if (!processInfo || !processInfo.pid || process.platform === 'win32') {
     return null;
+  }
+
+  if (process.platform === 'linux') {
+    try {
+      return fs.readlinkSync(`/proc/${processInfo.pid}/cwd`);
+    } catch (_) {
+      // Fall through to lsof when procfs is unavailable.
+    }
   }
 
   try {
