@@ -5,6 +5,7 @@ import {
   APP_ID,
   CLAUDE_SETTINGS_FILE,
   DEBUG_ENABLED,
+  SESSION_IDLE_RESET_MS,
   STATE_FILE,
   STATE_LOCK_TIMEOUT_MS,
   STATE_MAX_AGE_MS,
@@ -793,7 +794,37 @@ export function upsertHookState(session: HookSessionState): void {
         reusableSession?.started_at,
         trackedStart ?? coerceStateTimestamp(reusableSession?.updated_at, now)
       ) || now;
-      const startedAt = coerceStateTimestamp(session.started_at, fallbackStart) || now;
+
+      let previousActivityAt: number | undefined;
+      for (const candidateId of [session.session_id, reusableSessionId]) {
+        if (!candidateId) {
+          continue;
+        }
+
+        const rawSession = rawState.sessions[candidateId];
+        const activeSession = state.sessions[candidateId];
+        const dormantSession = dormantSessions[candidateId];
+        const candidateTimes = [
+          coerceStateTimestamp(rawSession?.updated_at),
+          coerceStateTimestamp(activeSession?.updated_at),
+          coerceStateTimestamp(dormantSession?.updated_at)
+        ].filter((value): value is number => Boolean(value));
+        for (const candidateTime of candidateTimes) {
+          if (!previousActivityAt || candidateTime > previousActivityAt) {
+            previousActivityAt = candidateTime;
+          }
+        }
+      }
+
+      // Keep the original timer across short idle gaps, but start a fresh
+      // presence timer when a session resumes after a long idle period.
+      const idleResetReference = previousActivityAt ?? trackedStart;
+      const resetAfterIdle = SESSION_IDLE_RESET_MS > 0
+        && Boolean(idleResetReference)
+        && now - (idleResetReference as number) > SESSION_IDLE_RESET_MS;
+      const startedAt = resetAfterIdle
+        ? now
+        : coerceStateTimestamp(session.started_at, fallbackStart) || now;
 
       if (reusableSessionId && reusableSessionId !== session.session_id) {
         delete state.sessions[reusableSessionId];

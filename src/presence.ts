@@ -21,6 +21,7 @@ import {
   RECONNECT_INTERVAL_MS,
   CONNECT_TIMEOUT_MS,
   STATE_MAX_AGE_MS,
+  SESSION_IDLE_RESET_MS,
   execFileSyncString,
   logError
 } from './env';
@@ -432,6 +433,16 @@ export function detectDormantStateTools(now = Date.now()): ActiveTool[] {
   const latestByFamily = new Map<string, ActiveTool>();
   for (const session of latestBySession.values()) {
     const tool = toolFromSession(session);
+    if (
+      SESSION_IDLE_RESET_MS > 0
+      && session.updated_at
+      && now - session.updated_at > SESSION_IDLE_RESET_MS
+    ) {
+      // Do not resurrect an old timer after a long idle period. Use a stable
+      // reset point so polling does not keep restarting the timer; the next
+      // hook activity persists its own fresh start time.
+      tool.startedAt = (session.updated_at || now) + SESSION_IDLE_RESET_MS;
+    }
     const family = familyKeyForTool(tool);
     const existing = latestByFamily.get(family);
     if (!existing || (tool.updatedAt || 0) > (existing.updatedAt || 0)) {
@@ -752,6 +763,13 @@ async function updateActivityForClient(clientId: string, tool: ActiveTool): Prom
   } else if (!state.activityStartedAt) {
     state.activityStartedAt = activityStartDate(tool);
     state.lastSentActivitySignature = null;
+  } else {
+    const explicitStart = coerceStateTimestamp(tool.startedAt);
+    const currentStart = state.activityStartedAt.getTime();
+    if (explicitStart && explicitStart > currentStart) {
+      state.activityStartedAt = new Date(explicitStart);
+      state.lastSentActivitySignature = null;
+    }
   }
 
   if (!state.ready || !state.client) {

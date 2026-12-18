@@ -367,6 +367,78 @@ test('session start time survives state expiry so the presence timer does not re
   assert.ok(fresh.started_at > before.started_at);
 });
 
+test('session start time resets after a long idle period', async (t) => {
+  const { env, stateFile } = createTestEnvironment(t, {
+    DISCORD_CODING_STATUS_STATE_MAX_AGE_MS: '100',
+    DISCORD_CODING_STATUS_SESSION_IDLE_RESET_MS: '200'
+  });
+
+  const base = [
+    'hook',
+    '--tool', 'codex',
+    '--surface', 'cli',
+    '--status', 'running',
+    '--session-id', 'idle-reset-session',
+    '--cwd', process.cwd()
+  ];
+  await runCli([...base, '--activity', 'Before long idle'], env);
+  const before = JSON.parse(fs.readFileSync(stateFile, 'utf8')).sessions['idle-reset-session'];
+  assert.ok(before.started_at);
+
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  await runCli([...base, '--activity', 'After long idle'], env);
+  const after = JSON.parse(fs.readFileSync(stateFile, 'utf8')).sessions['idle-reset-session'];
+  assert.ok(after.started_at > before.started_at, 'start time should move forward after long idle');
+  assert.ok(after.started_at >= after.updated_at - 50, 'start time should reflect the resumed activity time');
+});
+
+test('Discord start timestamp refreshes when a session resumes after long idle', async (t) => {
+  const { env, rpcLogFile } = createTestEnvironment(t, {
+    DISCORD_CODING_STATUS_STATE_MAX_AGE_MS: '100',
+    DISCORD_CODING_STATUS_SESSION_IDLE_RESET_MS: '200'
+  });
+  const daemon = startDaemon(t, env);
+
+  await waitFor(
+    () => daemon.output().stdout.includes('for hook updates'),
+    'the daemon state watcher to start'
+  );
+
+  const base = [
+    'hook',
+    '--tool', 'codex',
+    '--surface', 'cli',
+    '--status', 'running',
+    '--session-id', 'idle-reset-presence',
+    '--cwd', process.cwd()
+  ];
+  await runCli([...base, '--activity', 'Presence before long idle'], env);
+  const first = await waitFor(
+    () => readRpcEvents(rpcLogFile).find(
+      (event) => event.method === 'setActivity'
+        && event.activity.details.includes('Presence before long idle')
+    ),
+    'the initial presence to reach Discord RPC'
+  );
+  const firstStart = new Date(first.activity.startTimestamp).getTime();
+  assert.ok(Number.isFinite(firstStart));
+
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  await runCli([...base, '--activity', 'Presence after long idle'], env);
+  const second = await waitFor(
+    () => readRpcEvents(rpcLogFile).find(
+      (event) => event.method === 'setActivity'
+        && event.activity.details.includes('Presence after long idle')
+    ),
+    'the resumed presence to reach Discord RPC'
+  );
+  const secondStart = new Date(second.activity.startTimestamp).getTime();
+  assert.ok(secondStart > firstStart, 'Discord presence timer should restart after long idle');
+  assert.equal(daemon.output().stderr, '');
+});
+
 test('context display rejects free-form text instead of exposing it to Discord', async (t) => {
   const { env, rpcLogFile } = createTestEnvironment(t, {
     DISCORD_CODING_STATUS_SHOW_MODEL: 'false',
