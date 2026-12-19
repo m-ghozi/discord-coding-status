@@ -439,6 +439,42 @@ test('Discord start timestamp refreshes when a session resumes after long idle',
   assert.equal(daemon.output().stderr, '');
 });
 
+test('presence timer resets when hook state predates the current boot', async (t) => {
+  const { env, stateFile } = createTestEnvironment(t);
+  const now = Date.now();
+  fs.writeFileSync(stateFile, JSON.stringify({
+    version: 1,
+    sessions: {
+      'preboot-session': {
+        tool: 'codex',
+        surface: 'cli',
+        status: 'waiting_input',
+        session_id: 'preboot-session',
+        cwd: process.cwd(),
+        updated_at: now,
+        started_at: 1_000
+      }
+    },
+    session_starts: {
+      'preboot-session': 1_000
+    }
+  }));
+
+  await runCli([
+    'hook',
+    '--tool', 'codex',
+    '--surface', 'cli',
+    '--status', 'running',
+    '--session-id', 'preboot-session',
+    '--cwd', process.cwd(),
+    '--activity', 'Resumed after reboot'
+  ], env);
+
+  const resumed = JSON.parse(fs.readFileSync(stateFile, 'utf8')).sessions['preboot-session'];
+  assert.ok(resumed.started_at > 1_000, 'start time should not survive a boot');
+  assert.ok(resumed.started_at >= now, 'timer should restart at the resumed activity');
+});
+
 test('context display rejects free-form text instead of exposing it to Discord', async (t) => {
   const { env, rpcLogFile } = createTestEnvironment(t, {
     DISCORD_CODING_STATUS_SHOW_MODEL: 'false',

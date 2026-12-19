@@ -30,6 +30,7 @@ import {
   type ClaudeQuotaRequestOptions
 } from './claude-quota';
 import { getArgString } from './commands/args';
+import { getBootTime } from './adapters/system/boot';
 import { readCodexThreadMetadata, readCodexTurnMetadata } from './codex-metadata';
 import type { ActivityStyle } from './commands/config/types';
 import type { HookSessionState, HookStateFile } from './core/hooks/types';
@@ -819,12 +820,15 @@ export function upsertHookState(session: HookSessionState): void {
       // Keep the original timer across short idle gaps, but start a fresh
       // presence timer when a session resumes after a long idle period.
       const idleResetReference = previousActivityAt ?? trackedStart;
+      const bootTime = getBootTime(now);
+      const resumeStartedAt = coerceStateTimestamp(session.started_at, fallbackStart) || now;
+      const startedBeforeBoot = Boolean(bootTime && resumeStartedAt < bootTime);
       const resetAfterIdle = SESSION_IDLE_RESET_MS > 0
         && Boolean(idleResetReference)
         && now - (idleResetReference as number) > SESSION_IDLE_RESET_MS;
-      const startedAt = resetAfterIdle
+      const startedAt = resetAfterIdle || startedBeforeBoot
         ? now
-        : coerceStateTimestamp(session.started_at, fallbackStart) || now;
+        : resumeStartedAt;
 
       if (reusableSessionId && reusableSessionId !== session.session_id) {
         delete state.sessions[reusableSessionId];

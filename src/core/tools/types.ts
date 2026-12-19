@@ -17,6 +17,8 @@ export interface ProcessInfo {
   commandLine?: string | null;
   /** Cumulative CPU time of the process in milliseconds (when available). */
   cpuMs?: number;
+  /** Wall-clock start time of the process in milliseconds (when available). */
+  startedAt?: number | null;
 }
 
 /**

@@ -59,6 +59,7 @@ import {
 } from './providers/registry';
 import { discordApplicationForTool } from './providers/discord';
 import { getCwdForProcess } from './adapters/system/processes';
+import { getBootTime } from './adapters/system/boot';
 import type { ActiveTool } from './core/tools/types';
 import type {
   PackageInfo,
@@ -380,9 +381,16 @@ export function detectStateTools(): ActiveTool[] {
   const tools: ActiveTool[] = [];
   const seenFamilies = new Set<string>();
   const sessionCounts = countStateSessionsByFamily(sessions);
+  const bootTime = getBootTime();
 
   for (const session of sessions) {
     const tool = toolFromSession(session);
+    const startedAt = coerceStateTimestamp(tool.startedAt);
+    if (bootTime && startedAt && startedAt < bootTime) {
+      // A presence timer cannot predate the current boot; the previous boot
+      // ended the old session even if its hook state was left on disk.
+      tool.startedAt = bootTime;
+    }
     const key = familyKeyForTool(tool);
 
     if (seenFamilies.has(key)) {
@@ -408,6 +416,7 @@ export function detectStateTool(): ActiveTool | null {
  */
 export function detectDormantStateTools(now = Date.now()): ActiveTool[] {
   const state = readStateFile();
+  const bootTime = getBootTime(now);
   const latestBySession = new Map<string, HookSessionState>();
   const consider = (session: HookSessionState | null): void => {
     if (!session || typeof session !== 'object' || isTerminalStatus(session.status)) {
@@ -433,6 +442,14 @@ export function detectDormantStateTools(now = Date.now()): ActiveTool[] {
   const latestByFamily = new Map<string, ActiveTool>();
   for (const session of latestBySession.values()) {
     const tool = toolFromSession(session);
+    let resumedStartedAt = coerceStateTimestamp(tool.startedAt);
+
+    // A session cannot predate the current boot; a previous shutdown ended it
+    // even when its hook metadata was left on disk.
+    if (bootTime && resumedStartedAt && resumedStartedAt < bootTime) {
+      resumedStartedAt = bootTime;
+    }
+
     if (
       SESSION_IDLE_RESET_MS > 0
       && session.updated_at
@@ -441,7 +458,12 @@ export function detectDormantStateTools(now = Date.now()): ActiveTool[] {
       // Do not resurrect an old timer after a long idle period. Use a stable
       // reset point so polling does not keep restarting the timer; the next
       // hook activity persists its own fresh start time.
-      tool.startedAt = (session.updated_at || now) + SESSION_IDLE_RESET_MS;
+      const idleResetAt = (session.updated_at || now) + SESSION_IDLE_RESET_MS;
+      resumedStartedAt = Math.min(now, Math.max(idleResetAt, resumedStartedAt || 0));
+    }
+
+    if (resumedStartedAt) {
+      tool.startedAt = resumedStartedAt;
     }
     const family = familyKeyForTool(tool);
     const existing = latestByFamily.get(family);
@@ -476,12 +498,20 @@ export function attachDormantStateToProcessTools(
       return processTool;
     }
 
+    // A revived session can never have started before its process. After a
+    // shutdown this makes the new process restart the Discord timer instead of
+    // reviving yesterday's elapsed time.
+    const dormantStartedAt = coerceStateTimestamp(dormant.startedAt);
+    const processStartedAt = coerceStateTimestamp(processTool.processInfo?.startedAt);
+    const resumedStartedAt = Math.max(dormantStartedAt || 0, processStartedAt || 0);
+
     return {
       ...dormant,
       source: 'process',
       providerId: processTool.providerId || dormant.providerId,
       processInfo: processTool.processInfo,
-      updatedAt: processTool.updatedAt
+      updatedAt: processTool.updatedAt,
+      ...(resumedStartedAt ? { startedAt: resumedStartedAt } : {})
     };
   });
 }

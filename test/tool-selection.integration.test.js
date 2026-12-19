@@ -73,6 +73,32 @@ test('tools carry the source that produced them', () => {
   }
 });
 
+test('a revived session never shows a timer older than its process start', () => {
+  const processStartedAt = Date.now() - 5 * 60_000;
+  const dormantCodex = {
+    ...hookTool('codex', 20 * 60_000),
+    key: 'state:codex-session',
+    source: 'process',
+    providerId: 'codexCli',
+    startedAt: processStartedAt - 24 * 60 * 60_000,
+    activity: 'Started before the last shutdown'
+  };
+  const processCodex = {
+    ...processTool('codex'),
+    providerId: 'codexCli',
+    processInfo: {
+      pid: 4242,
+      line: 'codex',
+      raw: 'codex',
+      startedAt: processStartedAt
+    }
+  };
+
+  const [revived] = attachDormantStateToProcessTools([processCodex], [dormantCodex]);
+  assert.equal(revived.startedAt, processStartedAt);
+  assert.equal(revived.activity, 'Started before the last shutdown');
+});
+
 test('merging keeps one tool per family with the hook report ahead of the process', () => {
   const merged = mergeActiveTools([hookTool('claude', 30_000)], [
     processTool('claude'),

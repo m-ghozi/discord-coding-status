@@ -14,7 +14,7 @@ export async function getProcessList(): Promise<ProcessInfo[]> {
     return getWindowsProcessList();
   }
 
-  const { stdout } = await execFileAsync('ps', ['ax', '-o', 'pid=,time=,comm=,args='], {
+  const { stdout } = await execFileAsync('ps', ['ax', '-o', 'pid=,time=,lstart=,comm=,args='], {
     timeout: PS_TIMEOUT_MS,
     maxBuffer: 1024 * 1024
   }) as { stdout: string };
@@ -28,7 +28,7 @@ export async function getProcessList(): Promise<ProcessInfo[]> {
 async function getWindowsProcessList(): Promise<ProcessInfo[]> {
   const command = [
     '@(Get-CimInstance Win32_Process |',
-    'Select-Object ProcessId,ExecutablePath,CommandLine,UserModeTime,KernelModeTime) |',
+    'Select-Object ProcessId,ExecutablePath,CommandLine,UserModeTime,KernelModeTime,CreationDate) |',
     'ConvertTo-Json -Compress'
   ].join(' ');
   const { stdout } = await execFileAsync('powershell.exe', [
@@ -74,7 +74,8 @@ async function getWindowsProcessList(): Promise<ProcessInfo[]> {
         raw: line,
         executablePath,
         commandLine,
-        cpuMs: (userModeTicks + kernelModeTicks) / 10_000
+        cpuMs: (userModeTicks + kernelModeTicks) / 10_000,
+        startedAt: parseDateValue(record?.CreationDate)
       };
     })
     .filter((processInfo): processInfo is ProcessInfo => Boolean(processInfo));
@@ -97,7 +98,7 @@ function extractNumberLike(value: unknown): number | null {
 
 function parseProcessLine(line: string): ProcessInfo | null {
   const trimmed = line.trim();
-  const match = trimmed.match(/^(\d+)\s+(\S+)\s+(.+)$/);
+  const match = trimmed.match(/^(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.+)$/);
 
   if (!match) {
     return null;
@@ -108,10 +109,31 @@ function parseProcessLine(line: string): ProcessInfo | null {
 
   return {
     pid,
-    line: match[3],
+    line: match[4],
     raw: trimmed,
-    cpuMs: cpuSeconds === null ? undefined : cpuSeconds * 1000
+    cpuMs: cpuSeconds === null ? undefined : cpuSeconds * 1000,
+    startedAt: parseDateValue(match[3])
   };
+}
+
+function parseDateValue(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) {
+    return null;
+  }
+
+  const dateTicks = text.match(/^\/Date\((-?\d+)\)\/$/);
+  if (dateTicks) {
+    const parsed = Number(dateTicks[1]);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function parseCpuSeconds(text: string): number | null {
