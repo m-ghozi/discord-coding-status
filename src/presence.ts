@@ -179,7 +179,10 @@ export async function connectToDiscord(clientId: string): Promise<void> {
         }
       }
 
-      DiscordRPC.register(clientId);
+      // Rich Presence uses Discord's local IPC socket, so registering the
+      // discord-<clientId> protocol handler is unnecessary. On Linux the
+      // optional register-scheme addon has a string lifetime bug that writes
+      // garbage entries into ~/.local/share/applications on every connect.
       client = new DiscordRPC.Client({ transport: 'ipc' });
       state.client = client;
 
